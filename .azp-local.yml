@@ -3,3 +3,8 @@
 templates:
   # The internal 1ES templates aren't reachable from GitHub; use the local stub.
   1esPipelines: eng/azp-local/1es-stub
+tasks:
+  # "Setup Internal Feeds" (eng/common/SetupNugetSources.sh) adds the dnceng internal NuGet feeds. Azure
+  # Pipelines authenticates them with NuGetAuthenticate@1 and a feed token; a GitHub runner has neither, so
+  # restore would fail with 401. It's the only Bash@3 step in the selected job (Linux_arm64).
+  Bash@3: skip

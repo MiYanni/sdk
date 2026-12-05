@@ -13,7 +13,8 @@
 #   and disk budget. Unselected jobs show up as "not selected" in the results.
 # - Steps that need internal Azure DevOps services (NuGetAuthenticate, AzureCLI for the internal
 #   runtime feed SAS token, MicroBuild, and 1ES artifact publishing) are skipped by azp-local as
-#   known gaps; the variable groups resolve to empty values.
+#   known gaps; the variable groups resolve to empty values. "Setup Internal Feeds" is skipped by
+#   the policy in /.azp-local.yml: it adds internal feeds that this runner can't authenticate to.
 # - Jobs run in Docker (execution: docker), in the image azp-local maps the 1ES Linux pool to.
 # - Job timeouts are ignored: a hosted runner is slower than the 1ES pool.
 #
