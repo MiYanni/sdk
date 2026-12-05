@@ -1,0 +1,5 @@
+# azp-local policy (https://github.com/MiYanni/AzurePipelinesLocal), used by
+# .github/workflows/azp-local-ci.yml to run .vsts-ci.yml on a GitHub-hosted runner.
+templates:
+  # The internal 1ES templates aren't reachable from GitHub; use the local stub.
+  1esPipelines: eng/azp-local/1es-stub

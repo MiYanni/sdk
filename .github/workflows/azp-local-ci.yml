@@ -1,0 +1,68 @@
+# Runs the internal/official CI pipeline (.vsts-ci.yml) on a GitHub-hosted runner with the
+# AzurePipelinesLocal azp-local CLI (https://github.com/MiYanni/AzurePipelinesLocal, see its
+# docs/github-action.md), and posts the results as a PR comment.
+#
+# What runs, and why only that:
+# - Expansion is offline (no Azure DevOps token). .vsts-ci.yml extends the internal 1ES templates
+#   (@1esPipelines), which GitHub can't read, so /.azp-local.yml maps that alias to a local stub
+#   under eng/azp-local/1es-stub that keeps the pipeline's own stages and drops 1ES SDL injection.
+# - Only the Linux_arm64 job runs. It's a build-only leg (restore, build, and pack; no tests),
+#   so it doesn't need Helix or the HelixApiAccessToken from the DotNet-HelixApi-Access variable
+#   group, which isn't available here. The Windows and macOS jobs need their own runners, and the
+#   Linux test legs queue the full test suite to Helix, which would exceed a hosted runner's time
+#   and disk budget. Unselected jobs show up as "not selected" in the results.
+# - Steps that need internal Azure DevOps services (NuGetAuthenticate, AzureCLI for the internal
+#   runtime feed SAS token, MicroBuild, and 1ES artifact publishing) are skipped by azp-local as
+#   known gaps; the variable groups resolve to empty values.
+# - Jobs run in Docker (execution: docker), in the image azp-local maps the 1ES Linux pool to.
+# - Job timeouts are ignored: a hosted runner is slower than the 1ES pool.
+#
+# Comparison: this fork has no Azure Pipelines check, so the action reports "no matching Azure
+# Pipelines check" right away (check-timeout-minutes: 0) instead of waiting for one, and there's
+# nothing to wait for or investigate (wait-for-azure-pipelines and investigate-differences off).
+name: azp-local CI
+
+on:
+  pull_request:
+    branches: [azp-local-ci]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  checks: read          # look for an Azure Pipelines check run to compare with
+  pull-requests: write  # the results comment
+
+env:
+  DOTNET_CLI_TELEMETRY_SESSIONID: gha-${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  vsts-ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      # The SDK build needs more disk than a hosted runner has free by default.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          docker image prune --all --force > /dev/null
+          df -h /
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false  # pipeline code shouldn't see the checkout token
+          fetch-depth: 0
+
+      - name: Run .vsts-ci.yml with azp-local
+        uses: MiYanni/AzurePipelinesLocal@40891f32956b3ca6ea4cc9d1cf0caeea2d8d917d
+        with:
+          pipelines: .vsts-ci.yml
+          expander: offline
+          execution: docker
+          jobs: |
+            Linux_arm64
+          ignore-timeouts: true
+          wait-for-azure-pipelines: false
+          check-timeout-minutes: '0'
+          investigate-differences: false
+          comment-on-pr: true

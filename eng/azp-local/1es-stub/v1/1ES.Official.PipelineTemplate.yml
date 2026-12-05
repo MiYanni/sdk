@@ -1,0 +1,25 @@
+# Minimal local stand-in for the internal 1ES pipeline templates
+# (1ESPipelineTemplates/1ESPipelineTemplates, alias @1esPipelines), used only by azp-local's
+# offline expander (see /.azp-local.yml and .github/workflows/azp-local-ci.yml). The real
+# templates live in an internal Azure DevOps repository that a GitHub-hosted runner can't read.
+# This stub keeps the pipeline's own stages and container resources and drops the 1ES
+# compliance (SDL) injection, which can't run outside Azure DevOps anyway.
+parameters:
+- name: containers
+  type: object
+  default: {}
+- name: sdl
+  type: object
+  default: {}
+- name: stages
+  type: stageList
+  default: []
+
+resources:
+  containers:
+  - ${{ each container in parameters.containers }}:
+    - container: ${{ container.key }}
+      ${{ each property in container.value }}:
+        ${{ property.key }}: ${{ property.value }}
+
+stages: ${{ parameters.stages }}
