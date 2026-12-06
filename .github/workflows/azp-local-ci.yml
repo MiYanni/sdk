@@ -48,13 +48,27 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
-      # The SDK build needs more disk than a hosted runner has free by default.
+      # The SDK build, its NativeAOT tests, and the Helix payloads need more disk than a hosted runner
+      # has free by default (the first Helix run ran out with 44 GB free). Remove preinstalled tools
+      # the pipeline doesn't use, and put Docker's data (job and work item containers, the Helix
+      # correlation payload volume) on the runner's second disk when it has one.
       - name: Free disk space
         run: |
-          nproc; free -h; df -h /
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          nproc; free -h; df -h / /mnt 2> /dev/null || true
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache /usr/share/swift \
+            /usr/local/share/boost /usr/lib/jvm /usr/local/lib/node_modules /opt/microsoft /opt/google \
+            /usr/local/share/chromium /usr/share/miniconda /opt/az /usr/local/julia* /opt/pipx
           docker image prune --all --force > /dev/null
-          df -h /
+          if mountpoint -q /mnt && [ "$(df --output=avail -BG /mnt | tail -1 | tr -dc 0-9)" -gt 30 ]; then
+            sudo systemctl stop docker docker.socket
+            sudo mkdir -p /mnt/docker
+            config=/etc/docker/daemon.json
+            { [ -f "$config" ] && sudo cat "$config" || echo '{}'; } | jq '. + {"data-root": "/mnt/docker"}' | sudo tee "$config.new" > /dev/null
+            sudo mv "$config.new" "$config"
+            sudo systemctl start docker
+            echo "Docker data root: $(docker info --format '{{.DockerRootDir}}')"
+          fi
+          df -h / /mnt 2> /dev/null || true
 
       - uses: actions/checkout@v4
         with:
