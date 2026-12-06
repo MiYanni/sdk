@@ -76,7 +76,7 @@ jobs:
           fetch-depth: 0
 
       - name: Run .vsts-ci.yml with azp-local
-        uses: MiYanni/AzurePipelinesLocal@065b91583cc1ba71828e33168acc5c6dca76e11c
+        uses: MiYanni/AzurePipelinesLocal@342651128f9bfb213528b541ef1aa9afd0f8fbe7
         with:
           pipelines: .vsts-ci.yml
           expander: offline
