@@ -1,16 +1,23 @@
 # Runs the internal/official CI pipeline (.vsts-ci.yml) on a GitHub-hosted runner with the
 # AzurePipelinesLocal azp-local CLI (https://github.com/MiYanni/AzurePipelinesLocal, see its
-# docs/github-action.md), and posts the results as a PR comment.
+# docs/github-action.md and docs/helix.md), and posts the results as a PR comment.
 #
 # What runs, and why only that:
 # - Expansion is offline (no Azure DevOps token). .vsts-ci.yml extends the internal 1ES templates
 #   (@1esPipelines), which GitHub can't read, so /.azp-local.yml maps that alias to a local stub
 #   under eng/azp-local/1es-stub that keeps the pipeline's own stages and drops 1ES SDL injection.
-# - Only the Linux_arm64 job runs. It's a build-only leg (restore, build, and pack; no tests),
-#   so it doesn't need Helix or the HelixApiAccessToken from the DotNet-HelixApi-Access variable
-#   group, which isn't available here. The Windows and macOS jobs need their own runners, and the
-#   Linux test legs queue the full test suite to Helix, which would exceed a hosted runner's time
-#   and disk budget. Unselected jobs show up as "not selected" in the results.
+# - Only the Linux_x64 job and the Helix Job Monitor job run. Linux_x64 builds, packs, runs the
+#   NativeAOT CLI tests, and queues the unit tests to Helix. azp-local serves Helix locally, so
+#   the work items run in Helix-like containers on this runner, without HelixApiAccessToken (the
+#   DotNet-HelixApi-Access variable group isn't available here), and replaces the monitor job
+#   with a local monitor. The Windows and macOS jobs need their own runners. Linux_arm64 (build
+#   only) isn't selected: Linux_x64 already covers the build, and a second build would add about
+#   20 minutes. Unselected jobs show up as "not selected" in the results.
+# - Helix is bounded to keep the run and its Actions minutes reasonable. The full suite is about
+#   176 work items, roughly 3 hours on one machine. A sample of 6, spread evenly across the
+#   list, runs 2 at a time (this private repository's standard runner has 2 CPUs and 7 GB of
+#   memory), and each work item is stopped after 20 minutes. Skipped work items are listed in
+#   the results comment.
 # - Steps that need internal Azure DevOps services (NuGetAuthenticate, AzureCLI for the internal
 #   runtime feed SAS token, MicroBuild, and 1ES artifact publishing) are skipped by azp-local as
 #   known gaps; the variable groups resolve to empty values. "Setup Internal Feeds" is skipped by
@@ -18,9 +25,9 @@
 # - Jobs run in Docker (execution: docker), in the image azp-local maps the 1ES Linux pool to.
 # - Job timeouts are ignored: a hosted runner is slower than the 1ES pool.
 #
-# Comparison: this fork has no Azure Pipelines check, so the action reports "no matching Azure
-# Pipelines check" right away (check-timeout-minutes: 0) instead of waiting for one, and there's
-# nothing to wait for or investigate (wait-for-azure-pipelines and investigate-differences off).
+# Comparison: this repository has no Azure Pipelines check, so the action reports "no matching
+# Azure Pipelines check" right away (check-timeout-minutes: 0) instead of waiting for one, and
+# there's nothing to wait for or investigate (wait-for-azure-pipelines and investigate-differences off).
 name: azp-local CI
 
 on:
@@ -39,12 +46,12 @@ env:
 jobs:
   vsts-ci:
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 360
     steps:
       # The SDK build needs more disk than a hosted runner has free by default.
       - name: Free disk space
         run: |
-          df -h /
+          nproc; free -h; df -h /
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
           docker image prune --all --force > /dev/null
           df -h /
@@ -55,13 +62,17 @@ jobs:
           fetch-depth: 0
 
       - name: Run .vsts-ci.yml with azp-local
-        uses: MiYanni/AzurePipelinesLocal@239d4d27dfb708095f22f634bf6dd1e84fd8ee86
+        uses: MiYanni/AzurePipelinesLocal@1152a322e06dd83ebd66b6cc2bcc571f061194e4
         with:
           pipelines: .vsts-ci.yml
           expander: offline
           execution: docker
           jobs: |
-            Linux_arm64
+            Linux_x64
+            HelixJobMonitor
+          helix-max-items: 6
+          helix-parallel: 2
+          helix-timeout: 20
           ignore-timeouts: true
           wait-for-azure-pipelines: false
           check-timeout-minutes: '0'
