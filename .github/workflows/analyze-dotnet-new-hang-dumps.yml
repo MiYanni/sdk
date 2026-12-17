@@ -1,0 +1,113 @@
+name: Analyze dotnet-new hang dumps (dotnet/sdk#57241)
+
+# Runs SOS (dotnet-dump) and a ClrMD script against the Helix hang dumps of
+# dotnet-new.IntegrationTests on their native OS, where the matching runtime
+# DAC can be loaded. Produces named managed stacks, lock owners and the state of
+# each child process the test host is waiting for.
+
+on:
+  push:
+    branches:
+      - investigate/dotnet-new-hang-dumps
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_SESSIONID: gha-${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+  RUNTIME_VERSION: 12.0.0-alpha.1.26564.101
+  RUNTIME_FEED: https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet12/nuget/v3/flat2
+
+jobs:
+  analyze:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64 (PR 57522, FeaturesSupport)
+            os: ubuntu-latest
+            rid: linux-x64
+            dac: libmscordaccore.so
+            dump_url: https://helixr1107v0xdeko0k025g8.blob.core.windows.net/dotnet-sdk-refs-pull-57522-merge-63ff1c20d7f34fea9e/dotnet-new.IntegrationTests.dll.1/1/dotnet_3981_hang.dmp?helixlogtype=result
+          - name: osx-arm64 (issue 57241, AllCommonItemsCreate)
+            os: macos-15
+            rid: osx-arm64
+            dac: libmscordaccore.dylib
+            dump_url: https://helix.dot.net/api/jobs/5633f8ca-330c-488f-9839-06a783b20822/workitems/dotnet-new.IntegrationTests.dll.1/files/dotnet_2702_hang.dmp?api-version=2019-06-17
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/hang-dump-analysis
+          sparse-checkout-cone-mode: true
+          path: src
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Download the hang dump
+        run: |
+          cd "$RUNNER_TEMP"
+          df -h .
+          curl -fSL --retry 5 --retry-delay 10 -o hang.dmp "${{ matrix.dump_url }}"
+          ls -l hang.dmp
+
+      - name: Download the matching runtime pack (DAC)
+        run: |
+          cd "$RUNNER_TEMP"
+          id="microsoft.netcore.app.runtime.${{ matrix.rid }}"
+          curl -fSL --retry 5 -o runtime.nupkg "$RUNTIME_FEED/$id/$RUNTIME_VERSION/$id.$RUNTIME_VERSION.nupkg"
+          mkdir runtime && unzip -q runtime.nupkg -d runtime
+          native="$PWD/runtime/runtimes/${{ matrix.rid }}/native"
+          ls -l "$native"
+          test -f "$native/${{ matrix.dac }}"
+          echo "CLR_NATIVE_DIR=$native" >> "$GITHUB_ENV"
+
+      - name: Install dotnet-dump
+        run: cd "$RUNNER_TEMP" && dotnet tool install dotnet-dump --tool-path tools
+
+      - name: SOS analysis (dotnet-dump)
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir -p results
+          ./tools/dotnet-dump analyze hang.dmp \
+            -c "setclrpath $CLR_NATIVE_DIR" \
+            -c "clrthreads" \
+            -c "clrstack -all" \
+            -c "syncblk" \
+            -c "exit" 2>&1 | tee results/sos.txt
+
+      - name: Targeted analysis (ClrMD)
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir -p results analyzer
+          cp "$GITHUB_WORKSPACE/src/.github/hang-dump-analysis/analyze-hang.cs" analyzer/
+          cd analyzer
+          dotnet run analyze-hang.cs -- ../hang.dmp "$CLR_NATIVE_DIR/${{ matrix.dac }}" 2>&1 | tee ../results/clrmd.txt
+
+      - name: Summary
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP"
+          {
+            echo "## ${{ matrix.name }}"
+            echo '```'
+            sed -n '/==================== System.Threading.Lock/,$p' results/clrmd.txt | head -n 200
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: hang-analysis-${{ matrix.rid }}
+          path: ${{ runner.temp }}/results
