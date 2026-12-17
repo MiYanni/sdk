@@ -1,9 +1,9 @@
 name: Analyze dotnet-new hang dumps (dotnet/sdk#57241)
 
-# Runs SOS (dotnet-dump) and a ClrMD script against the Helix hang dumps of
-# dotnet-new.IntegrationTests on their native OS, where the matching runtime
-# DAC can be loaded. Produces named managed stacks, lock owners and the state of
-# each child process the test host is waiting for.
+# Runs SOS (dotnet-dump) against the Helix hang dumps of dotnet-new.IntegrationTests
+# on their native OS, where the matching runtime DAC can be loaded. Produces named
+# managed stacks, monitor owners, the stack objects of blocked threads, and the lock,
+# console and process objects they reference.
 
 on:
   push:
@@ -86,14 +86,30 @@ jobs:
             -c "syncblk" \
             -c "exit" 2>&1 | tee results/sos.txt
 
-      - name: Targeted analysis (ClrMD)
+      - name: Follow-up SOS passes (blocked threads, lock owners, objects)
         if: always()
         run: |
           cd "$RUNNER_TEMP"
-          mkdir -p results analyzer
-          cp "$GITHUB_WORKSPACE/src/.github/hang-dump-analysis/analyze-hang.cs" analyzer/
-          cd analyzer
-          dotnet run analyze-hang.cs -- ../hang.dmp "$CLR_NATIVE_DIR/${{ matrix.dac }}" 2>&1 | tee ../results/clrmd.txt
+          mkdir -p followup
+          cp "$GITHUB_WORKSPACE/src/.github/hang-dump-analysis/sos-followup.cs" followup/
+          run_sos() {
+            args=()
+            while IFS= read -r command; do
+              [ -n "$command" ] && args+=(-c "$command")
+            done < "$1"
+            echo "Running ${#args[@]} SOS arguments from $1"
+            ./tools/dotnet-dump analyze hang.dmp -c "setclrpath $CLR_NATIVE_DIR" "${args[@]}" -c "exit" > "$2" 2>&1 || true
+          }
+          followup() {
+            (cd followup && dotnet run sos-followup.cs -- "$1" "$RUNNER_TEMP/$2") > "$3"
+          }
+          followup threads results/sos.txt cmds-threads.txt
+          run_sos cmds-threads.txt results/sos-threads.txt
+          followup objects results/sos-threads.txt cmds-objects.txt
+          run_sos cmds-objects.txt results/sos-objects.txt
+          followup objects results/sos-objects.txt cmds-objects2.txt
+          run_sos cmds-objects2.txt results/sos-objects2.txt
+          cp cmds-*.txt results/
 
       - name: Summary
         if: always()
@@ -102,10 +118,9 @@ jobs:
           {
             echo "## ${{ matrix.name }}"
             echo '```'
-            sed -n '/==================== System.Threading.Lock/,$p' results/clrmd.txt | head -n 200
+            grep -A 12 'SyncBlock Owner' results/sos.txt || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
