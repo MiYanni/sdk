@@ -1,0 +1,105 @@
+name: Investigate process lifecycle signal exit
+
+on:
+  push:
+    branches:
+      - investigate/process-lifecycle-signal-exit
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_SESSIONID: gha-${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+
+jobs:
+  investigate:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64-fixed
+            os: ubuntu-latest
+            revert: 'false'
+            filter: FullyQualifiedName~ProcessLifecycleTests
+            repeat: '3'
+            aot: 'false'
+          - name: linux-x64-without-fix
+            os: ubuntu-latest
+            revert: 'true'
+            filter: FullyQualifiedName~CommandReportsCancellationWhenForcefulShutdownKillsItsChild|FullyQualifiedName~SignalExitCodeIsNotReplacedByAResultReturnedDuringShutdown
+            repeat: '5'
+            aot: 'false'
+          - name: osx-arm64-fixed
+            os: macos-15
+            revert: 'false'
+            filter: FullyQualifiedName~ProcessLifecycleTests
+            repeat: '3'
+            aot: 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Revert source fix
+        if: matrix.revert == 'true'
+        run: |
+          git checkout HEAD~2 -- src/Cli/Microsoft.DotNet.Cli.Utils/Command.cs src/Cli/Microsoft.DotNet.Cli.Utils/ProcessLifecycle.cs
+          git status --short
+      - name: Build
+        run: |
+          mkdir -p "$RUNNER_TEMP/results"
+          ./build.sh 2>&1 | tail -n 60 | tee "$RUNNER_TEMP/results/build.txt"
+          test "${PIPESTATUS[0]}" -eq 0
+      - name: ProcessLifecycleTests
+        continue-on-error: true
+        run: |
+          ./.dotnet/dotnet scripts/RunTests.cs -- \
+            --project test/Microsoft.DotNet.Cli.Utils.Tests/Microsoft.DotNet.Cli.Utils.Tests.csproj \
+            --filter "${{ matrix.filter }}" \
+            --repeat ${{ matrix.repeat }} 2>&1 | tee "$RUNNER_TEMP/results/process-lifecycle-tests.txt"
+          exit "${PIPESTATUS[0]}"
+      - name: NativeAOT CLI tests
+        if: matrix.aot == 'true'
+        continue-on-error: true
+        run: |
+          bash test/dotnet-aot.Tests/run-aot-tests.sh --trx --results-directory "$RUNNER_TEMP/results/aot" 2>&1 \
+            | tee "$RUNNER_TEMP/results/aot-tests.txt"
+          exit "${PIPESTATUS[0]}"
+      - name: Summary
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/results"
+          {
+            echo "## ${{ matrix.name }}"
+            echo '```'
+            grep -E "passed|failed|Failed|total:|succeeded:|skipped:|Expected|exit code" process-lifecycle-tests.txt | tail -n 60 || true
+            echo '```'
+            if [ -f aot-tests.txt ]; then
+              echo '### NativeAOT'
+              echo '```'
+              grep -E "failed|total:|succeeded:|skipped:|Expected|SigInt" aot-tests.txt | tail -n 30 || true
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Collect logs
+        if: always()
+        run: |
+          cp -R artifacts/log/test-runs "$RUNNER_TEMP/results/" 2>/dev/null || true
+          find artifacts/TestResults -name '*.trx' -exec cp {} "$RUNNER_TEMP/results/" \; 2>/dev/null || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: results-${{ matrix.name }}
+          path: ${{ runner.temp }}/results
+          retention-days: 7
